@@ -224,11 +224,11 @@ fn img_file_to_png(
     palettized_image_to_png(
         palettized_image,
         output_path,
-        palette,
+        &palette,
         use_transparency,
         width,
         height,
-    )
+    ).map_err(Error::other)
 }
 
 fn png_to_img_file(
@@ -240,7 +240,8 @@ fn png_to_img_file(
 ) -> Result<(), Error> {
 
     let palette = get_palette(pal_path)?;
-    let image: PalettizedImageWithMetadata<u8, u16> = read_png(input_path, &palette, false)?;
+    let image: PalettizedImageWithMetadata<u8, u16> = read_png(input_path, &palette, false)
+        .map_err(Error::other)?;
 
     if x_hotspot > Some(image.width) {
         let msg = format!(
@@ -270,10 +271,10 @@ fn png_to_img_file(
 
 fn get_palette(pal_path: &Option<String>) -> std::io::Result<Vec<[u8; 3]>> {
     if let Some(path) = pal_path {
-        read_rgb_palette(path)
+        read_rgb_palette(path).map_err(Error::other)
     } else {
         warn!("No palette given - defaulting to greyscale palette");
-        greyscale_palette()
+        Ok(greyscale_palette())
     }
 }
 
@@ -413,7 +414,7 @@ mod tests {
         file.write_all(&data)?;
 
         let mut pal_file = NamedTempFile::new()?;
-        pal_file.write_all(greyscale_palette().unwrap().as_flattened())?;
+        pal_file.write_all(greyscale_palette().as_flattened())?;
         let pal_path = pal_file.path().to_str().unwrap();
         let png_file = NamedTempFile::with_suffix(".png")?;
 
