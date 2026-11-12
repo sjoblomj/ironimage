@@ -4,7 +4,8 @@ use log::{error, info, warn, LevelFilter};
 use palpngrs::{greyscale_palette, palettized_image_to_png, read_png, read_rgb_palette, PalettizedImageWithMetadata};
 use simplelog::{ColorChoice, CombinedLogger, Config, TermLogger, TerminalMode};
 use std::fs::File;
-use std::io::{stdout, Error, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::fmt;
+use std::io::{stdout, Read, Seek, SeekFrom, Write};
 
 #[derive(Parser)]
 #[command(version, about = "Converts IMG files (images) and CUR files (cursors) from WarCraft I and II to PNGs and vice versa.")]
@@ -53,7 +54,41 @@ enum Mode {
     PngToImg,
 }
 
-fn main() -> std::io::Result<()> {
+#[derive(Debug)]
+enum IronImageError {
+    Io(std::io::Error),
+    Palpngrs(palpngrs::Error),
+    MissingArgument(String),
+    IllegalArgument(String),
+    InvalidInput(String),
+}
+
+impl fmt::Display for IronImageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e)              => write!(f, "I/O error: {e}"),
+            Self::Palpngrs(e)        => write!(f, "{e}"),
+            Self::MissingArgument(a) => write!(f, "{a} must be specified!"),
+            Self::IllegalArgument(a) => write!(f, "{a} must not be specified!"),
+            Self::InvalidInput(msg)  => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for IronImageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(e)       => Some(e),
+            Self::Palpngrs(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error>  for IronImageError { fn from(e: std::io::Error)  -> Self { Self::Io(e)       } }
+impl From<palpngrs::Error> for IronImageError { fn from(e: palpngrs::Error) -> Self { Self::Palpngrs(e) } }
+
+fn main() -> Result<(), IronImageError> {
     CombinedLogger::init(
         vec![
             TermLogger::new(LevelFilter::Info, Config::default(), TerminalMode::Mixed, ColorChoice::Auto),
@@ -130,15 +165,20 @@ fn main() -> std::io::Result<()> {
     Ok(())
 }
 
-fn throw_missing_argument_error(arg: &str) -> Error {
-    let msg = format!("{} must be specified!", arg);
-    error!("{}", msg);
-    Error::new(ErrorKind::InvalidInput, msg)
+fn throw_missing_argument_error(arg: &str) -> IronImageError {
+    let err = IronImageError::MissingArgument(arg.to_string());
+    error!("{}", err);
+    err
 }
-fn throw_illegal_argument_error(arg: &str) -> Error {
-    let msg = format!("{} must not be specified!", arg);
-    error!("{}", msg);
-    Error::new(ErrorKind::InvalidInput, msg)
+fn throw_illegal_argument_error(arg: &str) -> IronImageError {
+    let err = IronImageError::IllegalArgument(arg.to_string());
+    error!("{}", err);
+    err
+}
+fn throw_invalid_input_error(msg: impl Into<String>) -> IronImageError {
+    let err = IronImageError::InvalidInput(msg.into());
+    error!("{}", err);
+    err
 }
 
 fn cur_to_png(
@@ -146,7 +186,7 @@ fn cur_to_png(
     pal_path:    &Option<String>,
     output_path: &str,
     use_transparency: bool,
-) -> Result<(), Error> {
+) -> Result<(), IronImageError> {
     img_file_to_png(
         input_path,
         pal_path,
@@ -161,7 +201,7 @@ fn img_to_png(
     pal_path:    &Option<String>,
     output_path: &str,
     use_transparency: bool,
-) -> Result<(), Error> {
+) -> Result<(), IronImageError> {
     img_file_to_png(
         input_path,
         pal_path,
@@ -177,14 +217,12 @@ fn img_file_to_png(
     output_path: &str,
     use_transparency: bool,
     header_len:  u16,
-) -> Result<(), Error> {
+) -> Result<(), IronImageError> {
 
     let mut file = File::open(input_path)?;
     let file_len = file.seek(SeekFrom::End(0))?;
     if  file_len < header_len as u64 {
-        let msg = "File too small to contain valid data.";
-        error!("{}", msg);
-        return Err(Error::new(ErrorKind::InvalidInput, msg));
+        return Err(throw_invalid_input_error("File too small to contain valid data."));
     }
 
     file.seek(SeekFrom::Start(0))?;
@@ -209,11 +247,9 @@ fn img_file_to_png(
     };
 
     if file_len != (header_len + width * height) as u64 {
-        let msg = format!(
+        return Err(throw_invalid_input_error(format!(
             "Unexpected file length, expected {}, got {file_len}", header_len + width * height,
-        );
-        error!("{}", msg);
-        return Err(Error::new(ErrorKind::InvalidInput, msg));
+        )));
     }
 
     let mut palettized_image = vec![0; (width * height) as usize];
@@ -228,7 +264,8 @@ fn img_file_to_png(
         use_transparency,
         width,
         height,
-    ).map_err(Error::other)
+    )?;
+    Ok(())
 }
 
 fn png_to_img_file(
@@ -237,25 +274,20 @@ fn png_to_img_file(
     output_path: &str,
     x_hotspot:   Option<u16>,
     y_hotspot:   Option<u16>,
-) -> Result<(), Error> {
+) -> Result<(), IronImageError> {
 
     let palette = get_palette(pal_path)?;
-    let image: PalettizedImageWithMetadata<u8, u16> = read_png(input_path, &palette, false)
-        .map_err(Error::other)?;
+    let image: PalettizedImageWithMetadata<u8, u16> = read_png(input_path, &palette, false)?;
 
     if x_hotspot > Some(image.width) {
-        let msg = format!(
+        return Err(throw_invalid_input_error(format!(
             "The given x hotspot ({}) is greater than image width ({})",  x_hotspot.unwrap(), image.width,
-        );
-        error!("{}", msg);
-        return Err(Error::new(ErrorKind::InvalidInput, msg));
+        )));
     }
     if y_hotspot > Some(image.height) {
-        let msg = format!(
+        return Err(throw_invalid_input_error(format!(
             "The given y hotspot ({}) is greater than image height ({})", y_hotspot.unwrap(), image.height,
-        );
-        error!("{}", msg);
-        return Err(Error::new(ErrorKind::InvalidInput, msg));
+        )));
     }
 
     let mut file = File::create(output_path)?;
@@ -269,9 +301,9 @@ fn png_to_img_file(
     Ok(())
 }
 
-fn get_palette(pal_path: &Option<String>) -> std::io::Result<Vec<[u8; 3]>> {
+fn get_palette(pal_path: &Option<String>) -> Result<Vec<[u8; 3]>, IronImageError> {
     if let Some(path) = pal_path {
-        read_rgb_palette(path).map_err(Error::other)
+        read_rgb_palette(path).map_err(Into::into)
     } else {
         warn!("No palette given - defaulting to greyscale palette");
         Ok(greyscale_palette())
