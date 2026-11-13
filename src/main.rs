@@ -246,13 +246,14 @@ fn img_file_to_png(
         (width, height)
     };
 
-    if file_len != (header_len + width * height) as u64 {
+    let expected_len = header_len as u64 + width as u64 * height as u64;
+    if file_len != expected_len {
         return Err(throw_invalid_input_error(format!(
-            "Unexpected file length, expected {}, got {file_len}", header_len + width * height,
+            "Unexpected file length, expected {expected_len}, got {file_len}",
         )));
     }
 
-    let mut palettized_image = vec![0; (width * height) as usize];
+    let mut palettized_image = vec![0; width as usize * height as usize];
     palettized_image.copy_from_slice(&buffer[header_len as usize ..]);
 
     let palette = get_palette(pal_path)?;
