@@ -139,8 +139,7 @@ fn main() -> Result<(), IronImageError> {
                 &args.input   .unwrap(),
                 &args.pal_path,
                 &args.output  .unwrap(),
-                args.x_hotspot,
-                args.y_hotspot,
+                Some((args.x_hotspot.unwrap(), args.y_hotspot.unwrap())),
             )?;
         },
         Mode::ImgToPng => {
@@ -156,7 +155,6 @@ fn main() -> Result<(), IronImageError> {
                 &args.input   .unwrap(),
                 &args.pal_path,
                 &args.output  .unwrap(),
-                None,
                 None,
             )?;
         },
@@ -273,28 +271,29 @@ fn png_to_img_file(
     input_path:  &str,
     pal_path:    &Option<String>,
     output_path: &str,
-    x_hotspot:   Option<u16>,
-    y_hotspot:   Option<u16>,
+    hotspot:     Option<(u16, u16)>,
 ) -> Result<(), IronImageError> {
 
     let palette = get_palette(pal_path)?;
     let image: PalettizedImageWithMetadata<u8, u16> = read_png(input_path, &palette, false)?;
 
-    if x_hotspot > Some(image.width) {
-        return Err(throw_invalid_input_error(format!(
-            "The given x hotspot ({}) is greater than image width ({})",  x_hotspot.unwrap(), image.width,
-        )));
-    }
-    if y_hotspot > Some(image.height) {
-        return Err(throw_invalid_input_error(format!(
-            "The given y hotspot ({}) is greater than image height ({})", y_hotspot.unwrap(), image.height,
-        )));
+    if let Some((x, y)) = hotspot {
+        if x >= image.width {
+            return Err(throw_invalid_input_error(format!(
+                "The given x hotspot ({x}) is out of range for image width ({})",  image.width,
+            )));
+        }
+        if y >= image.height {
+            return Err(throw_invalid_input_error(format!(
+                "The given y hotspot ({y}) is out of range for image height ({})", image.height,
+            )));
+        }
     }
 
     let mut file = File::create(output_path)?;
-    if x_hotspot.is_some() && y_hotspot.is_some() {
-        file.write_all(&x_hotspot.unwrap().to_le_bytes())?;
-        file.write_all(&y_hotspot.unwrap().to_le_bytes())?;
+    if let Some((x, y)) = hotspot {
+        file.write_all(&x.to_le_bytes())?;
+        file.write_all(&y.to_le_bytes())?;
     }
     file.write_all(&image.width .to_le_bytes())?;
     file.write_all(&image.height.to_le_bytes())?;
@@ -409,37 +408,37 @@ mod tests {
 
     #[test]
     fn test_converting_img_to_png_and_back_gives_identical_result() -> Result<(), Error> {
-        roundtrip_test(None, None, false)
+        roundtrip_test(None, false)
     }
 
     #[test]
     fn test_converting_img_to_transparent_png_and_back_gives_identical_result() -> Result<(), Error> {
-        roundtrip_test(None, None, true)
+        roundtrip_test(None, true)
     }
 
     #[test]
     fn test_converting_cur_to_png_and_back_gives_identical_result() -> Result<(), Error> {
-        roundtrip_test(Some(1), Some(1), false)
+        roundtrip_test(Some((1, 1)), false)
     }
 
     #[test]
     fn test_converting_cur_to_transparent_png_and_back_gives_identical_result() -> Result<(), Error> {
-        roundtrip_test(Some(2), Some(2), true)
+        roundtrip_test(Some((0, 1)), true)
     }
 
-    fn roundtrip_test(x_hotspot: Option<u16>, y_hotspot: Option<u16>, use_transparency: bool) -> Result<(), Error> {
+    fn roundtrip_test(hotspot: Option<(u16, u16)>, use_transparency: bool) -> Result<(), Error> {
         let mut file = NamedTempFile::new()?;
         let mut data = Vec::<u8>::new();
 
-        let is_cur = x_hotspot.is_some() && y_hotspot.is_some();
+        let is_cur = hotspot.is_some();
 
         let width:  u16 = 2;
         let height: u16 = 2;
         let image_data = &[0x01, 0x02, 0x03, 0x04];
 
-        if is_cur {
-            data.extend_from_slice(&x_hotspot.unwrap().to_le_bytes());
-            data.extend_from_slice(&y_hotspot.unwrap().to_le_bytes());
+        if let Some((x, y)) = hotspot {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
         }
         data.extend_from_slice(&width .to_le_bytes());
         data.extend_from_slice(&height.to_le_bytes());
@@ -464,8 +463,7 @@ mod tests {
             png_file.path().to_str().unwrap(),
             &Some(pal_path.to_string()),
             file.path().to_str().unwrap(),
-            x_hotspot,
-            y_hotspot,
+            hotspot,
         );
         assert!(result.is_ok());
 
