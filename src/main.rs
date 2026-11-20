@@ -251,8 +251,7 @@ fn img_file_to_png(
         )));
     }
 
-    let mut palettized_image = vec![0; width as usize * height as usize];
-    palettized_image.copy_from_slice(&buffer[header_len as usize ..]);
+    let palettized_image = buffer.split_off(header_len as usize);
 
     let palette = get_palette(pal_path)?;
 
