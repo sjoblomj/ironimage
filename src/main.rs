@@ -6,21 +6,22 @@ use simplelog::{ColorChoice, CombinedLogger, Config, TermLogger, TerminalMode};
 use std::fs::File;
 use std::fmt;
 use std::io::{stdout, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(version, about = "Converts IMG files (images) and CUR files (cursors) from WarCraft I and II to PNGs and vice versa.")]
 struct Cli {
     /// Specifies the input file path
     #[arg(short, long, value_name = "INPUT_FILE", value_hint = ValueHint::FilePath)]
-    input: Option<String>,
+    input: Option<PathBuf>,
 
     /// Specifies the output file path
     #[arg(short, long, value_name = "OUTPUT_FILE", value_hint = ValueHint::FilePath)]
-    output: Option<String>,
+    output: Option<PathBuf>,
 
     /// Path to the palette file
     #[arg(short, long, value_name = "PALETTE_FILE", value_hint = ValueHint::FilePath)]
-    pal_path: Option<String>,
+    pal_path: Option<PathBuf>,
 
     /// Mode of operation
     #[arg(short, long, value_name = "MODE", value_enum)]
@@ -122,9 +123,9 @@ fn main() -> Result<(), IronImageError> {
     match args.mode.unwrap() {
         Mode::CurToPng => {
             cur_to_png(
-                &args.input   .unwrap(),
-                &args.pal_path,
-                &args.output  .unwrap(),
+                args.input.unwrap(),
+                args.pal_path.as_deref(),
+                args.output.unwrap(),
                 args.use_transparency,
             )?;
         },
@@ -136,25 +137,25 @@ fn main() -> Result<(), IronImageError> {
                 return Err(throw_missing_argument_error("y-hotspot"))
             }
             png_to_img_file(
-                &args.input   .unwrap(),
-                &args.pal_path,
-                &args.output  .unwrap(),
+                args.input.unwrap(),
+                args.pal_path.as_deref(),
+                args.output.unwrap(),
                 Some((args.x_hotspot.unwrap(), args.y_hotspot.unwrap())),
             )?;
         },
         Mode::ImgToPng => {
             img_to_png(
-                &args.input   .unwrap(),
-                &args.pal_path,
-                &args.output  .unwrap(),
+                args.input.unwrap(),
+                args.pal_path.as_deref(),
+                args.output.unwrap(),
                 args.use_transparency,
             )?;
         },
         Mode::PngToImg => {
             png_to_img_file(
-                &args.input   .unwrap(),
-                &args.pal_path,
-                &args.output  .unwrap(),
+                args.input.unwrap(),
+                args.pal_path.as_deref(),
+                args.output.unwrap(),
                 None,
             )?;
         },
@@ -180,9 +181,9 @@ fn throw_invalid_input_error(msg: impl Into<String>) -> IronImageError {
 }
 
 fn cur_to_png(
-    input_path:  &str,
-    pal_path:    &Option<String>,
-    output_path: &str,
+    input_path:  impl AsRef<Path>,
+    pal_path:    Option<&Path>,
+    output_path: impl AsRef<Path>,
     use_transparency: bool,
 ) -> Result<(), IronImageError> {
     img_file_to_png(
@@ -195,9 +196,9 @@ fn cur_to_png(
 }
 
 fn img_to_png(
-    input_path:  &str,
-    pal_path:    &Option<String>,
-    output_path: &str,
+    input_path:  impl AsRef<Path>,
+    pal_path:    Option<&Path>,
+    output_path: impl AsRef<Path>,
     use_transparency: bool,
 ) -> Result<(), IronImageError> {
     img_file_to_png(
@@ -210,9 +211,9 @@ fn img_to_png(
 }
 
 fn img_file_to_png(
-    input_path:  &str,
-    pal_path:    &Option<String>,
-    output_path: &str,
+    input_path:  impl AsRef<Path>,
+    pal_path:    Option<&Path>,
+    output_path: impl AsRef<Path>,
     use_transparency: bool,
     header_len:  u16,
 ) -> Result<(), IronImageError> {
@@ -267,9 +268,9 @@ fn img_file_to_png(
 }
 
 fn png_to_img_file(
-    input_path:  &str,
-    pal_path:    &Option<String>,
-    output_path: &str,
+    input_path:  impl AsRef<Path>,
+    pal_path:    Option<&Path>,
+    output_path: impl AsRef<Path>,
     hotspot:     Option<(u16, u16)>,
 ) -> Result<(), IronImageError> {
 
@@ -300,7 +301,7 @@ fn png_to_img_file(
     Ok(())
 }
 
-fn get_palette(pal_path: &Option<String>) -> Result<Vec<[u8; 3]>, IronImageError> {
+fn get_palette(pal_path: Option<&Path>) -> Result<Vec<[u8; 3]>, IronImageError> {
     if let Some(path) = pal_path {
         read_rgb_palette(path).map_err(Into::into)
     } else {
@@ -335,18 +336,20 @@ mod tests {
 
         assert!(data.len() < 4, "The point of the test is to have an illegally small file");
 
+        let pal_file = NamedTempFile::new()?;
+        let out_file = NamedTempFile::new()?;
         let result = cur_to_png(
-            cur_file.path().to_str().unwrap(),
-            &Some(NamedTempFile::new()?.path().to_str().unwrap().to_string()),
-            NamedTempFile::new()?.path().to_str().unwrap(),
+            cur_file.path(),
+            Some(pal_file.path()),
+            out_file.path(),
             false,
         );
         assert!(result.is_err());
 
         let result = img_to_png(
-            cur_file.path().to_str().unwrap(),
-            &Some(NamedTempFile::new()?.path().to_str().unwrap().to_string()),
-            NamedTempFile::new()?.path().to_str().unwrap(),
+            cur_file.path(),
+            Some(pal_file.path()),
+            out_file.path(),
             false,
         );
         assert!(result.is_err());
@@ -385,20 +388,12 @@ mod tests {
         data.extend_from_slice(image_data);
         file.write_all(&data)?;
 
+        let pal_file = NamedTempFile::new()?;
+        let out_file = NamedTempFile::new()?;
         let result = if is_cur {
-            cur_to_png(
-                file.path().to_str().unwrap(),
-                &Some(NamedTempFile::new()?.path().to_str().unwrap().to_string()),
-                NamedTempFile::new()?.path().to_str().unwrap(),
-                true,
-            )
+            cur_to_png(file.path(), Some(pal_file.path()), out_file.path(), true)
         } else {
-            img_to_png(
-                file.path().to_str().unwrap(),
-                &Some(NamedTempFile::new()?.path().to_str().unwrap().to_string()),
-                NamedTempFile::new()?.path().to_str().unwrap(),
-                true,
-            )
+            img_to_png(file.path(), Some(pal_file.path()), out_file.path(), true)
         };
 
         assert!(result.is_err());
@@ -446,22 +441,21 @@ mod tests {
 
         let mut pal_file = NamedTempFile::new()?;
         pal_file.write_all(greyscale_palette().as_flattened())?;
-        let pal_path = pal_file.path().to_str().unwrap();
         let png_file = NamedTempFile::with_suffix(".png")?;
 
         let result = img_file_to_png(
-            file.path().to_str().unwrap(),
-            &Some(pal_path.to_string()),
-            png_file.path().to_str().unwrap(),
+            file.path(),
+            Some(pal_file.path()),
+            png_file.path(),
             use_transparency,
             if is_cur { 8 } else { 4 },
         );
         assert!(result.is_ok());
 
         let result = png_to_img_file(
-            png_file.path().to_str().unwrap(),
-            &Some(pal_path.to_string()),
-            file.path().to_str().unwrap(),
+            png_file.path(),
+            Some(pal_file.path()),
+            file.path(),
             hotspot,
         );
         assert!(result.is_ok());
