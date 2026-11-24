@@ -344,7 +344,10 @@ mod tests {
             out_file.path(),
             false,
         );
-        assert!(result.is_err());
+        assert!(
+            matches!(result, Err(IronImageError::InvalidInput(_))),
+            "expected InvalidInput, got {result:?}",
+        );
 
         let result = img_to_png(
             cur_file.path(),
@@ -352,7 +355,10 @@ mod tests {
             out_file.path(),
             false,
         );
-        assert!(result.is_err());
+        assert!(
+            matches!(result, Err(IronImageError::InvalidInput(_))),
+            "expected InvalidInput, got {result:?}",
+        );
         Ok(())
     }
 
@@ -396,7 +402,10 @@ mod tests {
             img_to_png(file.path(), Some(pal_file.path()), out_file.path(), true)
         };
 
-        assert!(result.is_err());
+        assert!(
+            matches!(result, Err(IronImageError::InvalidInput(_))),
+            "expected InvalidInput, got {result:?}",
+        );
         Ok(())
     }
 
