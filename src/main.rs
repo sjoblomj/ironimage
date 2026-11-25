@@ -7,6 +7,7 @@ use std::fs::File;
 use std::fmt;
 use std::io::{stdout, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(version, about = "Converts IMG files (images) and CUR files (cursors) from WarCraft I and II to PNGs and vice versa.")]
@@ -89,13 +90,23 @@ impl std::error::Error for IronImageError {
 impl From<std::io::Error>  for IronImageError { fn from(e: std::io::Error)  -> Self { Self::Io(e)       } }
 impl From<palpngrs::Error> for IronImageError { fn from(e: palpngrs::Error) -> Self { Self::Palpngrs(e) } }
 
-fn main() -> Result<(), IronImageError> {
+fn main() -> ExitCode {
     CombinedLogger::init(
         vec![
             TermLogger::new(LevelFilter::Info, Config::default(), TerminalMode::Mixed, ColorChoice::Auto),
         ]
     ).unwrap();
 
+    match run() {
+        Ok(())   => ExitCode::SUCCESS,
+        Err(err) => {
+            error!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), IronImageError> {
     let args = Cli::parse();
     if let Some(generator) = args.generator {
         let mut cmd = Cli::command();
@@ -105,19 +116,19 @@ fn main() -> Result<(), IronImageError> {
     }
 
     if args.mode.is_none() {
-        return Err(throw_missing_argument_error("mode"))
+        return Err(missing_argument("mode"))
     }
     if args.input.is_none() {
-        return Err(throw_missing_argument_error("input"))
+        return Err(missing_argument("input"))
     }
     if args.output.is_none() {
-        return Err(throw_missing_argument_error("output"))
+        return Err(missing_argument("output"))
     }
     if args.x_hotspot.is_some() && &args.mode != &Some(Mode::PngToCur) {
-        return Err(throw_illegal_argument_error("x-hotspot"))
+        return Err(illegal_argument("x-hotspot"))
     }
     if args.y_hotspot.is_some() && &args.mode != &Some(Mode::PngToCur) {
-        return Err(throw_illegal_argument_error("y-hotspot"))
+        return Err(illegal_argument("y-hotspot"))
     }
 
     match args.mode.unwrap() {
@@ -131,10 +142,10 @@ fn main() -> Result<(), IronImageError> {
         },
         Mode::PngToCur => {
             if args.x_hotspot.is_none() {
-                return Err(throw_missing_argument_error("x-hotspot"))
+                return Err(missing_argument("x-hotspot"))
             }
             if args.y_hotspot.is_none() {
-                return Err(throw_missing_argument_error("y-hotspot"))
+                return Err(missing_argument("y-hotspot"))
             }
             png_to_img_file(
                 args.input.unwrap(),
@@ -164,20 +175,14 @@ fn main() -> Result<(), IronImageError> {
     Ok(())
 }
 
-fn throw_missing_argument_error(arg: &str) -> IronImageError {
-    let err = IronImageError::MissingArgument(arg.to_string());
-    error!("{}", err);
-    err
+fn missing_argument(arg: &str) -> IronImageError {
+    IronImageError::MissingArgument(arg.to_string())
 }
-fn throw_illegal_argument_error(arg: &str) -> IronImageError {
-    let err = IronImageError::IllegalArgument(arg.to_string());
-    error!("{}", err);
-    err
+fn illegal_argument(arg: &str) -> IronImageError {
+    IronImageError::IllegalArgument(arg.to_string())
 }
-fn throw_invalid_input_error(msg: impl Into<String>) -> IronImageError {
-    let err = IronImageError::InvalidInput(msg.into());
-    error!("{}", err);
-    err
+fn invalid_input(msg: impl Into<String>) -> IronImageError {
+    IronImageError::InvalidInput(msg.into())
 }
 
 fn cur_to_png(
@@ -221,7 +226,7 @@ fn img_file_to_png(
     let mut file = File::open(input_path)?;
     let file_len = file.seek(SeekFrom::End(0))?;
     if  file_len < header_len as u64 {
-        return Err(throw_invalid_input_error("File too small to contain valid data."));
+        return Err(invalid_input("File too small to contain valid data."));
     }
 
     file.seek(SeekFrom::Start(0))?;
@@ -247,7 +252,7 @@ fn img_file_to_png(
 
     let expected_len = header_len as u64 + width as u64 * height as u64;
     if file_len != expected_len {
-        return Err(throw_invalid_input_error(format!(
+        return Err(invalid_input(format!(
             "Unexpected file length, expected {expected_len}, got {file_len}",
         )));
     }
@@ -279,12 +284,12 @@ fn png_to_img_file(
 
     if let Some((x, y)) = hotspot {
         if x >= image.width {
-            return Err(throw_invalid_input_error(format!(
+            return Err(invalid_input(format!(
                 "The given x hotspot ({x}) is out of range for image width ({})",  image.width,
             )));
         }
         if y >= image.height {
-            return Err(throw_invalid_input_error(format!(
+            return Err(invalid_input(format!(
                 "The given y hotspot ({y}) is out of range for image height ({})", image.height,
             )));
         }
