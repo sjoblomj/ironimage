@@ -9,6 +9,12 @@ use std::io::{stdout, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// Header length of a WarCraft I/II `.CUR` (cursor) file:
+/// `u16` x-hotspot, `u16` y-hotspot, `u16` width, `u16` height.
+const CUR_HEADER_LEN: u16 = 8;
+/// Header length of a WarCraft I/II `.IMG` file: `u16` width, `u16` height.
+const IMG_HEADER_LEN: u16 = 4;
+
 #[derive(Parser)]
 #[command(version, about = "Converts IMG files (images) and CUR files (cursors) from WarCraft I and II to PNGs and vice versa.")]
 struct Cli {
@@ -196,7 +202,7 @@ fn cur_to_png(
         pal_path,
         output_path,
         use_transparency,
-        8,
+        CUR_HEADER_LEN,
     )
 }
 
@@ -211,7 +217,7 @@ fn img_to_png(
         pal_path,
         output_path,
         use_transparency,
-        4,
+        IMG_HEADER_LEN,
     )
 }
 
@@ -233,7 +239,7 @@ fn img_file_to_png(
     let mut buffer = Vec::new();
     file.read_to_end(&mut buffer)?;
 
-    let (width, height) = if header_len == 8 {
+    let (width, height) = if header_len == CUR_HEADER_LEN {
         let hot_x  = u16::from_le_bytes([buffer[0], buffer[1]]);
         let hot_y  = u16::from_le_bytes([buffer[2], buffer[3]]);
         let width  = u16::from_le_bytes([buffer[4], buffer[5]]);
