@@ -1,4 +1,4 @@
-use clap::{Command, CommandFactory, Parser, ValueEnum, ValueHint};
+use clap::{ArgAction, Args, Command, CommandFactory, Parser, Subcommand, ValueHint};
 use clap_complete::{generate, Generator, Shell};
 use log::{error, info, warn, LevelFilter};
 use palpngrs::{greyscale_palette, palettized_image_to_png, read_png, read_rgb_palette, PalettizedImageWithMetadata};
@@ -18,67 +18,82 @@ const IMG_HEADER_LEN: u16 = 4;
 #[derive(Parser)]
 #[command(version, about = "Converts IMG files (images) and CUR files (cursors) from WarCraft I and II to PNGs and vice versa.")]
 struct Cli {
-    /// Specifies the input file path
-    #[arg(short, long, value_name = "INPUT_FILE", value_hint = ValueHint::FilePath)]
-    input: Option<PathBuf>,
-
-    /// Specifies the output file path
-    #[arg(short, long, value_name = "OUTPUT_FILE", value_hint = ValueHint::FilePath)]
-    output: Option<PathBuf>,
-
-    /// Path to the palette file
-    #[arg(short, long, value_name = "PALETTE_FILE", value_hint = ValueHint::FilePath)]
-    pal_path: Option<PathBuf>,
-
-    /// Mode of operation
-    #[arg(short, long, value_name = "MODE", value_enum)]
-    mode: Option<Mode>,
-
-    /// The x position of where clicks occur.
-    /// Must be given in png-to-cur mode; Will be printed out in cur-to-png mode.
-    #[arg(short, long, value_name = "X_HOTSPOT")]
-    x_hotspot: Option<u16>,
-
-    /// The y position of where clicks occur.
-    /// Must be given in png-to-cur mode; Will be printed out in cur-to-png mode.
-    #[arg(short, long, value_name = "Y_HOTSPOT")]
-    y_hotspot: Option<u16>,
-
-    /// Enable transparency in the PNG images. Default
-    /// behavior is to use index 0 in the palette.
-    #[arg(long, default_value_t = false)]
-    use_transparency: bool,
-
-    /// Generate shell completions
-    #[arg(long = "generate-shell-completions", value_enum)]
-    generator: Option<Shell>,
+    #[command(subcommand)]
+    command: Commands,
 }
 
-#[derive(Clone, ValueEnum, PartialEq)]
-enum Mode {
-    CurToPng,
-    PngToCur,
-    ImgToPng,
-    PngToImg,
+/// Arguments shared by every conversion subcommand.
+#[derive(Args)]
+struct CommonArgs {
+    /// Path to the file to convert from.
+    #[arg(value_name = "INPUT", value_hint = ValueHint::FilePath)]
+    input: PathBuf,
+
+    /// Path to the file to write the result to.
+    #[arg(value_name = "OUTPUT", value_hint = ValueHint::FilePath)]
+    output: PathBuf,
+
+    /// Path to the palette file. Defaults to a greyscale palette if omitted.
+    #[arg(short, long, value_name = "PALETTE_FILE", value_hint = ValueHint::FilePath)]
+    pal_path: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Convert a WarCraft I/II CUR cursor file to PNG.
+    CurToPng {
+        #[command(flatten)]
+        common: CommonArgs,
+        /// Create a .png with a transparent background instead of using the colour in palette index 0.
+        #[arg(long)]
+        use_transparency: bool,
+    },
+
+    /// Convert a PNG into a WarCraft I/II CUR cursor file.
+    PngToCur {
+        #[command(flatten)]
+        common: CommonArgs,
+        /// Click hotspot coordinates: x then y.
+        #[arg(long, value_names = ["X", "Y"], num_args = 2, action = ArgAction::Set, required = true)]
+        hotspot: Vec<u16>,
+    },
+
+    /// Convert a WarCraft I/II IMG file to PNG.
+    ImgToPng {
+        #[command(flatten)]
+        common: CommonArgs,
+        /// Create a .png with a transparent background instead of using the colour in palette index 0.
+        #[arg(long)]
+        use_transparency: bool,
+    },
+
+    /// Convert a PNG into a WarCraft I/II IMG file.
+    PngToImg {
+        #[command(flatten)]
+        common: CommonArgs,
+    },
+
+    /// Print a shell completion script to stdout.
+    Completions {
+        /// Shell to generate completions for.
+        #[arg(value_enum)]
+        shell: Shell,
+    },
 }
 
 #[derive(Debug)]
 enum IronImageError {
     Io(std::io::Error),
     Palpngrs(palpngrs::Error),
-    MissingArgument(String),
-    IllegalArgument(String),
     InvalidInput(String),
 }
 
 impl fmt::Display for IronImageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(e)              => write!(f, "I/O error: {e}"),
-            Self::Palpngrs(e)        => write!(f, "{e}"),
-            Self::MissingArgument(a) => write!(f, "{a} must be specified!"),
-            Self::IllegalArgument(a) => write!(f, "{a} must not be specified!"),
-            Self::InvalidInput(msg)  => f.write_str(msg),
+            Self::Io(e)             => write!(f, "I/O error: {e}"),
+            Self::Palpngrs(e)       => write!(f, "{e}"),
+            Self::InvalidInput(msg) => f.write_str(msg),
         }
     }
 }
@@ -113,80 +128,49 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), IronImageError> {
-    let args = Cli::parse();
-    if let Some(generator) = args.generator {
-        let mut cmd = Cli::command();
-        info!("Generating completion file for {generator:?}...");
-        print_completions(generator, &mut cmd);
-        return Ok(());
-    }
-
-    if args.mode.is_none() {
-        return Err(missing_argument("mode"))
-    }
-    if args.input.is_none() {
-        return Err(missing_argument("input"))
-    }
-    if args.output.is_none() {
-        return Err(missing_argument("output"))
-    }
-    if args.x_hotspot.is_some() && &args.mode != &Some(Mode::PngToCur) {
-        return Err(illegal_argument("x-hotspot"))
-    }
-    if args.y_hotspot.is_some() && &args.mode != &Some(Mode::PngToCur) {
-        return Err(illegal_argument("y-hotspot"))
-    }
-
-    match args.mode.unwrap() {
-        Mode::CurToPng => {
+    match Cli::parse().command {
+        Commands::CurToPng { common, use_transparency } => {
             cur_to_png(
-                args.input.unwrap(),
-                args.pal_path.as_deref(),
-                args.output.unwrap(),
-                args.use_transparency,
+                common.input,
+                common.pal_path.as_deref(),
+                common.output,
+                use_transparency,
             )?;
         },
-        Mode::PngToCur => {
-            if args.x_hotspot.is_none() {
-                return Err(missing_argument("x-hotspot"))
-            }
-            if args.y_hotspot.is_none() {
-                return Err(missing_argument("y-hotspot"))
-            }
+        Commands::PngToCur { common, hotspot } => {
             png_to_img_file(
-                args.input.unwrap(),
-                args.pal_path.as_deref(),
-                args.output.unwrap(),
-                Some((args.x_hotspot.unwrap(), args.y_hotspot.unwrap())),
+                common.input,
+                common.pal_path.as_deref(),
+                common.output,
+                Some((hotspot[0], hotspot[1])),
             )?;
         },
-        Mode::ImgToPng => {
+        Commands::ImgToPng { common, use_transparency } => {
             img_to_png(
-                args.input.unwrap(),
-                args.pal_path.as_deref(),
-                args.output.unwrap(),
-                args.use_transparency,
+                common.input,
+                common.pal_path.as_deref(),
+                common.output,
+                use_transparency,
             )?;
         },
-        Mode::PngToImg => {
+        Commands::PngToImg { common } => {
             png_to_img_file(
-                args.input.unwrap(),
-                args.pal_path.as_deref(),
-                args.output.unwrap(),
+                common.input,
+                common.pal_path.as_deref(),
+                common.output,
                 None,
             )?;
+        },
+        Commands::Completions { shell } => {
+            let mut cmd = Cli::command();
+            info!("Generating completion file for {shell:?}...");
+            print_completions(shell, &mut cmd);
         },
     }
 
     Ok(())
 }
 
-fn missing_argument(arg: &str) -> IronImageError {
-    IronImageError::MissingArgument(arg.to_string())
-}
-fn illegal_argument(arg: &str) -> IronImageError {
-    IronImageError::IllegalArgument(arg.to_string())
-}
 fn invalid_input(msg: impl Into<String>) -> IronImageError {
     IronImageError::InvalidInput(msg.into())
 }
@@ -468,7 +452,7 @@ mod tests {
             Some(pal_file.path()),
             png_file.path(),
             use_transparency,
-            if is_cur { 8 } else { 4 },
+            if is_cur { CUR_HEADER_LEN } else { IMG_HEADER_LEN },
         );
         assert!(result.is_ok());
 
