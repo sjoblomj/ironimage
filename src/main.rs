@@ -2,7 +2,7 @@ use clap::{ArgAction, Args, Command, CommandFactory, Parser, Subcommand, ValueHi
 use clap_complete::{generate, Generator, Shell};
 use log::{error, info, warn, LevelFilter};
 use palpngrs::{greyscale_palette, palettized_image_to_png, read_png, read_rgb_palette, PalettizedImageWithMetadata};
-use simplelog::{ColorChoice, CombinedLogger, Config, TermLogger, TerminalMode};
+use simplelog::{ColorChoice, Config, TermLogger, TerminalMode};
 use std::fs::File;
 use std::fmt;
 use std::io::{stdout, Read, Seek, SeekFrom, Write};
@@ -112,12 +112,6 @@ impl From<std::io::Error>  for IronImageError { fn from(e: std::io::Error)  -> S
 impl From<palpngrs::Error> for IronImageError { fn from(e: palpngrs::Error) -> Self { Self::Palpngrs(e) } }
 
 fn main() -> ExitCode {
-    CombinedLogger::init(
-        vec![
-            TermLogger::new(LevelFilter::Info, Config::default(), TerminalMode::Mixed, ColorChoice::Auto),
-        ]
-    ).unwrap();
-
     match run() {
         Ok(())   => ExitCode::SUCCESS,
         Err(err) => {
@@ -128,7 +122,10 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), IronImageError> {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    TermLogger::init(LevelFilter::Info, Config::default(), TerminalMode::Mixed, ColorChoice::Auto).unwrap();
+
+    match cli.command {
         Commands::CurToPng { common, use_transparency } => {
             cur_to_png(
                 common.input,
