@@ -316,6 +316,8 @@ fn print_completions<G: Generator>(generator: G, cmd: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::{error::ErrorKind, Parser};
+    use clap_complete::Shell;
     use palpngrs::greyscale_palette;
     use std::io::{Error, Write};
     use tempfile::NamedTempFile;
@@ -366,7 +368,6 @@ mod tests {
 
     fn incorrect_size_test(is_cur: bool) -> Result<(), Error> {
         let mut file = NamedTempFile::new()?;
-        let mut data = Vec::<u8>::new();
 
         let width: u16 = 2;
         let height: u16 = 2;
@@ -377,13 +378,8 @@ mod tests {
             "The point of the test is to have an illegally large image",
         );
 
-        if is_cur {
-            data.extend_from_slice(&1_u16.to_le_bytes()); // x-hotspot
-            data.extend_from_slice(&1_u16.to_le_bytes()); // y-hotspot
-        }
-        data.extend_from_slice(&width.to_le_bytes());
-        data.extend_from_slice(&height.to_le_bytes());
-        data.extend_from_slice(image_data);
+        let hotspot = if is_cur { Some((1, 1)) } else { None };
+        let data = img_bytes(width, height, hotspot, image_data);
         file.write_all(&data)?;
 
         let pal_file = NamedTempFile::new()?;
@@ -423,7 +419,6 @@ mod tests {
 
     fn roundtrip_test(hotspot: Option<(u16, u16)>, use_transparency: bool) -> Result<(), Error> {
         let mut file = NamedTempFile::new()?;
-        let mut data = Vec::<u8>::new();
 
         let is_cur = hotspot.is_some();
 
@@ -431,13 +426,7 @@ mod tests {
         let height: u16 = 2;
         let image_data = &[0x01, 0x02, 0x03, 0x04];
 
-        if let Some((x, y)) = hotspot {
-            data.extend_from_slice(&x.to_le_bytes());
-            data.extend_from_slice(&y.to_le_bytes());
-        }
-        data.extend_from_slice(&width .to_le_bytes());
-        data.extend_from_slice(&height.to_le_bytes());
-        data.extend_from_slice(image_data);
+        let data = img_bytes(width, height, hotspot, image_data);
         file.write_all(&data)?;
 
         let mut pal_file = NamedTempFile::new()?;
@@ -467,5 +456,107 @@ mod tests {
 
         assert_eq!(buffer, data);
         Ok(())
+    }
+
+    /// Build the raw little-endian byte layout of a WarCraft I/II `.IMG` or
+    /// `.CUR` file. If `hotspot` is `Some`, the result has a CUR header
+    /// (x-hotspot, y-hotspot, width, height); otherwise an IMG header
+    /// (width, height). `pixels` is appended verbatim.
+    fn img_bytes(width: u16, height: u16, hotspot: Option<(u16, u16)>, pixels: &[u8]) -> Vec<u8> {
+        let mut data = Vec::<u8>::new();
+        if let Some((x, y)) = hotspot {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+        }
+        data.extend_from_slice(&width .to_le_bytes());
+        data.extend_from_slice(&height.to_le_bytes());
+        data.extend_from_slice(pixels);
+        data
+    }
+
+    #[test]
+    fn test_cli_parses_cur_to_png_with_defaults() {
+        let cli = Cli::try_parse_from(["ironimage", "cur-to-png", "in.cur", "out.png"]).unwrap();
+        match cli.command {
+            Commands::CurToPng { common, use_transparency } => {
+                assert_eq!(common.input,  PathBuf::from("in.cur"));
+                assert_eq!(common.output, PathBuf::from("out.png"));
+                assert_eq!(common.pal_path, None);
+                assert!(!use_transparency);
+            }
+            _ => panic!("expected CurToPng"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parses_cur_to_png_with_all_options() {
+        let cli = Cli::try_parse_from([
+            "ironimage", "cur-to-png", "in.cur", "out.png",
+            "-p", "pal.dat", "--use-transparency",
+        ]).unwrap();
+        match cli.command {
+            Commands::CurToPng { common, use_transparency } => {
+                assert_eq!(common.pal_path, Some(PathBuf::from("pal.dat")));
+                assert!(use_transparency);
+            }
+            _ => panic!("expected CurToPng"),
+        }
+    }
+
+    #[test]
+    fn test_cli_parses_png_to_cur_with_hotspot() {
+        let cli = Cli::try_parse_from([
+            "ironimage", "png-to-cur", "in.png", "out.cur", "--hotspot", "7", "5",
+        ]).unwrap();
+        match cli.command {
+            Commands::PngToCur { common, hotspot } => {
+                assert_eq!(common.input,  PathBuf::from("in.png"));
+                assert_eq!(common.output, PathBuf::from("out.cur"));
+                assert_eq!(hotspot, vec![7, 5]);
+            }
+            _ => panic!("expected PngToCur"),
+        }
+    }
+
+    #[test]
+    fn test_cli_png_to_cur_requires_hotspot() {
+        let err = Cli::try_parse_from(["ironimage", "png-to-cur", "in.png", "out.cur"])
+            .err().expect("png-to-cur without --hotspot should fail");
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn test_cli_cur_to_png_requires_output_positional() {
+        let err = Cli::try_parse_from(["ironimage", "cur-to-png", "in.cur"])
+            .err().expect("cur-to-png without OUTPUT should fail");
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn test_cli_png_to_img_rejects_use_transparency() {
+        let err = Cli::try_parse_from([
+            "ironimage", "png-to-img", "in.png", "out.img", "--use-transparency",
+        ]).err().expect("--use-transparency is not valid for png-to-img");
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn test_cli_rejects_legacy_mode_flag() {
+        let err = Cli::try_parse_from([
+            "ironimage", "--mode", "cur-to-png", "--input", "in.cur", "--output", "out.png",
+        ]).err().expect("legacy --mode flag should no longer parse");
+        assert!(matches!(
+            err.kind(),
+            ErrorKind::UnknownArgument | ErrorKind::InvalidSubcommand,
+        ));
+    }
+
+    #[test]
+    fn test_cli_parses_completions_subcommand() {
+        let cli = Cli::try_parse_from(["ironimage", "completions", "bash"]).unwrap();
+        match cli.command {
+            Commands::Completions { shell } => assert_eq!(shell, Shell::Bash),
+            _ => panic!("expected Completions"),
+        }
     }
 }
