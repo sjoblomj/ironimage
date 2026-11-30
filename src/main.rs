@@ -33,9 +33,19 @@ struct CommonArgs {
     #[arg(value_name = "OUTPUT", value_hint = ValueHint::FilePath)]
     output: PathBuf,
 
-    /// Path to the palette file. Defaults to a greyscale palette if omitted.
-    #[arg(short, long, value_name = "PALETTE_FILE", value_hint = ValueHint::FilePath)]
+    /// Path to the palette file. Required unless `--greyscale` is given. When combined with
+    /// `--greyscale`, the file is tried first and a warning is logged if it cannot be read,
+    /// falling back to the built-in greyscale palette.
+    #[arg(
+        short, long, value_name = "PALETTE_FILE", value_hint = ValueHint::FilePath,
+        required_unless_present = "greyscale",
+    )]
     pal_path: Option<PathBuf>,
+
+    /// Use the built-in 256-shade greyscale palette. When combined with `--pal-path`, the
+    /// greyscale palette is used as a fallback if the palette file cannot be read.
+    #[arg(long)]
+    greyscale: bool,
 }
 
 #[derive(Subcommand)]
@@ -132,6 +142,7 @@ fn run() -> Result<(), IronImageError> {
                 common.pal_path.as_deref(),
                 common.output,
                 use_transparency,
+                common.greyscale,
             )?;
         },
         Commands::PngToCur { common, hotspot } => {
@@ -140,6 +151,7 @@ fn run() -> Result<(), IronImageError> {
                 common.pal_path.as_deref(),
                 common.output,
                 Some((hotspot[0], hotspot[1])),
+                common.greyscale,
             )?;
         },
         Commands::ImgToPng { common, use_transparency } => {
@@ -148,6 +160,7 @@ fn run() -> Result<(), IronImageError> {
                 common.pal_path.as_deref(),
                 common.output,
                 use_transparency,
+                common.greyscale,
             )?;
         },
         Commands::PngToImg { common } => {
@@ -156,6 +169,7 @@ fn run() -> Result<(), IronImageError> {
                 common.pal_path.as_deref(),
                 common.output,
                 None,
+                common.greyscale,
             )?;
         },
         Commands::Completions { shell } => {
@@ -177,12 +191,14 @@ fn cur_to_png(
     pal_path:    Option<&Path>,
     output_path: impl AsRef<Path>,
     use_transparency: bool,
+    greyscale:   bool,
 ) -> Result<(), IronImageError> {
     img_file_to_png(
         input_path,
         pal_path,
         output_path,
         use_transparency,
+        greyscale,
         CUR_HEADER_LEN,
     )
 }
@@ -192,12 +208,14 @@ fn img_to_png(
     pal_path:    Option<&Path>,
     output_path: impl AsRef<Path>,
     use_transparency: bool,
+    greyscale:   bool,
 ) -> Result<(), IronImageError> {
     img_file_to_png(
         input_path,
         pal_path,
         output_path,
         use_transparency,
+        greyscale,
         IMG_HEADER_LEN,
     )
 }
@@ -207,6 +225,7 @@ fn img_file_to_png(
     pal_path:    Option<&Path>,
     output_path: impl AsRef<Path>,
     use_transparency: bool,
+    greyscale:   bool,
     header_len:  u16,
 ) -> Result<(), IronImageError> {
 
@@ -246,7 +265,7 @@ fn img_file_to_png(
 
     let palettized_image = buffer.split_off(header_len as usize);
 
-    let palette = get_palette(pal_path)?;
+    let palette = get_palette(pal_path, greyscale)?;
 
     palettized_image_to_png(
         palettized_image,
@@ -264,9 +283,10 @@ fn png_to_img_file(
     pal_path:    Option<&Path>,
     output_path: impl AsRef<Path>,
     hotspot:     Option<(u16, u16)>,
+    greyscale:   bool,
 ) -> Result<(), IronImageError> {
 
-    let palette = get_palette(pal_path)?;
+    let palette = get_palette(pal_path, greyscale)?;
     let image: PalettizedImageWithMetadata<u8, u16> = read_png(input_path, &palette, false)?;
 
     if let Some((x, y)) = hotspot {
@@ -293,12 +313,23 @@ fn png_to_img_file(
     Ok(())
 }
 
-fn get_palette(pal_path: Option<&Path>) -> Result<Vec<[u8; 3]>, IronImageError> {
-    if let Some(path) = pal_path {
-        read_rgb_palette(path).map_err(Into::into)
-    } else {
-        warn!("No palette given - defaulting to greyscale palette");
-        Ok(greyscale_palette())
+fn get_palette(pal_path: Option<&Path>, greyscale: bool) -> Result<Vec<[u8; 3]>, IronImageError> {
+    match (pal_path, greyscale) {
+        (Some(path), false) => read_rgb_palette(path).map_err(Into::into),
+        (Some(path), true)  => match read_rgb_palette(path) {
+            Ok(palette) => Ok(palette),
+            Err(e) => {
+                warn!(
+                    "Failed to read palette '{}' ({e}); falling back to greyscale palette",
+                    path.display(),
+                );
+                Ok(greyscale_palette())
+            }
+        },
+        (None, _) => {
+            info!("Using built-in greyscale palette");
+            Ok(greyscale_palette())
+        }
     }
 }
 
@@ -337,6 +368,7 @@ mod tests {
             Some(pal_file.path()),
             out_file.path(),
             false,
+            false,
         );
         assert!(
             matches!(result, Err(IronImageError::InvalidInput(_))),
@@ -347,6 +379,7 @@ mod tests {
             cur_file.path(),
             Some(pal_file.path()),
             out_file.path(),
+            false,
             false,
         );
         assert!(
@@ -385,9 +418,9 @@ mod tests {
         let pal_file = NamedTempFile::new()?;
         let out_file = NamedTempFile::new()?;
         let result = if is_cur {
-            cur_to_png(file.path(), Some(pal_file.path()), out_file.path(), true)
+            cur_to_png(file.path(), Some(pal_file.path()), out_file.path(), true, false)
         } else {
-            img_to_png(file.path(), Some(pal_file.path()), out_file.path(), true)
+            img_to_png(file.path(), Some(pal_file.path()), out_file.path(), true, false)
         };
 
         assert!(
@@ -438,6 +471,7 @@ mod tests {
             Some(pal_file.path()),
             png_file.path(),
             use_transparency,
+            false,
             if is_cur { CUR_HEADER_LEN } else { IMG_HEADER_LEN },
         );
         assert!(result.is_ok());
@@ -447,6 +481,7 @@ mod tests {
             Some(pal_file.path()),
             file.path(),
             hotspot,
+            false,
         );
         assert!(result.is_ok());
 
@@ -475,13 +510,16 @@ mod tests {
     }
 
     #[test]
-    fn test_cli_parses_cur_to_png_with_defaults() {
-        let cli = Cli::try_parse_from(["ironimage", "cur-to-png", "in.cur", "out.png"]).unwrap();
+    fn test_cli_parses_cur_to_png_with_greyscale() {
+        let cli = Cli::try_parse_from([
+            "ironimage", "cur-to-png", "in.cur", "out.png", "--greyscale",
+        ]).unwrap();
         match cli.command {
             Commands::CurToPng { common, use_transparency } => {
                 assert_eq!(common.input,  PathBuf::from("in.cur"));
                 assert_eq!(common.output, PathBuf::from("out.png"));
                 assert_eq!(common.pal_path, None);
+                assert!(common.greyscale);
                 assert!(!use_transparency);
             }
             _ => panic!("expected CurToPng"),
@@ -497,6 +535,7 @@ mod tests {
         match cli.command {
             Commands::CurToPng { common, use_transparency } => {
                 assert_eq!(common.pal_path, Some(PathBuf::from("pal.dat")));
+                assert!(!common.greyscale);
                 assert!(use_transparency);
             }
             _ => panic!("expected CurToPng"),
@@ -506,7 +545,8 @@ mod tests {
     #[test]
     fn test_cli_parses_png_to_cur_with_hotspot() {
         let cli = Cli::try_parse_from([
-            "ironimage", "png-to-cur", "in.png", "out.cur", "--hotspot", "7", "5",
+            "ironimage", "png-to-cur", "in.png", "out.cur",
+            "--greyscale", "--hotspot", "7", "5",
         ]).unwrap();
         match cli.command {
             Commands::PngToCur { common, hotspot } => {
@@ -520,14 +560,15 @@ mod tests {
 
     #[test]
     fn test_cli_png_to_cur_requires_hotspot() {
-        let err = Cli::try_parse_from(["ironimage", "png-to-cur", "in.png", "out.cur"])
-            .err().expect("png-to-cur without --hotspot should fail");
+        let err = Cli::try_parse_from([
+            "ironimage", "png-to-cur", "in.png", "out.cur", "--greyscale",
+        ]).err().expect("png-to-cur without --hotspot should fail");
         assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
     }
 
     #[test]
     fn test_cli_cur_to_png_requires_output_positional() {
-        let err = Cli::try_parse_from(["ironimage", "cur-to-png", "in.cur"])
+        let err = Cli::try_parse_from(["ironimage", "cur-to-png", "in.cur", "--greyscale"])
             .err().expect("cur-to-png without OUTPUT should fail");
         assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
     }
@@ -535,9 +576,56 @@ mod tests {
     #[test]
     fn test_cli_png_to_img_rejects_use_transparency() {
         let err = Cli::try_parse_from([
-            "ironimage", "png-to-img", "in.png", "out.img", "--use-transparency",
+            "ironimage", "png-to-img", "in.png", "out.img", "--greyscale", "--use-transparency",
         ]).err().expect("--use-transparency is not valid for png-to-img");
         assert_eq!(err.kind(), ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn test_cli_requires_palette_or_greyscale() {
+        let err = Cli::try_parse_from(["ironimage", "cur-to-png", "in.cur", "out.png"])
+            .err().expect("must specify either --pal-path or --greyscale");
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn test_cli_accepts_both_pal_path_and_greyscale() {
+        let cli = Cli::try_parse_from([
+            "ironimage", "cur-to-png", "in.cur", "out.png", "-p", "pal.dat", "--greyscale",
+        ]).unwrap();
+        match cli.command {
+            Commands::CurToPng { common, .. } => {
+                assert_eq!(common.pal_path, Some(PathBuf::from("pal.dat")));
+                assert!(common.greyscale);
+            }
+            _ => panic!("expected CurToPng"),
+        }
+    }
+
+    #[test]
+    fn test_get_palette_propagates_error_without_greyscale_fallback() {
+        let result = get_palette(Some(Path::new("/nonexistent/palette/file")), false);
+        assert!(
+            matches!(result, Err(IronImageError::Palpngrs(_))),
+            "expected Palpngrs error, got {result:?}",
+        );
+    }
+
+    #[test]
+    fn test_get_palette_falls_back_to_greyscale_when_file_missing() {
+        let palette = get_palette(Some(Path::new("/nonexistent/palette/file")), true)
+            .expect("greyscale fallback should succeed");
+        assert_eq!(palette, greyscale_palette());
+    }
+
+    #[test]
+    fn test_get_palette_falls_back_to_greyscale_on_wrong_length() -> Result<(), Error> {
+        let mut pal_file = NamedTempFile::new()?;
+        pal_file.write_all(&[0u8; 100])?; // not 768 bytes -> PaletteFileWrongLength
+        let palette = get_palette(Some(pal_file.path()), true)
+            .expect("greyscale fallback should succeed");
+        assert_eq!(palette, greyscale_palette());
+        Ok(())
     }
 
     #[test]
