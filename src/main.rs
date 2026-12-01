@@ -9,11 +9,25 @@ use std::io::{stdout, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Header length of a WarCraft I/II `.CUR` (cursor) file:
-/// `u16` x-hotspot, `u16` y-hotspot, `u16` width, `u16` height.
-const CUR_HEADER_LEN: u16 = 8;
-/// Header length of a WarCraft I/II `.IMG` file: `u16` width, `u16` height.
-const IMG_HEADER_LEN: u16 = 4;
+/// Which WarCraft I/II binary format `img_to_png` is being asked to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileKind {
+    /// `.IMG` file: `u16` width, `u16` height, then `width * height` palette-index bytes.
+    Img,
+    /// `.CUR` cursor file: `u16` x-hotspot, `u16` y-hotspot, `u16` width, `u16` height,
+    /// then `width * height` palette-index bytes.
+    Cur,
+}
+
+impl FileKind {
+    /// Size in bytes of the fixed-width header that precedes the pixel data.
+    fn header_len(self) -> u16 {
+        match self {
+            FileKind::Img => 4,
+            FileKind::Cur => 8,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(version, about = "Converts IMG files (images) and CUR files (cursors) from WarCraft I and II to PNGs and vice versa.")]
@@ -137,16 +151,17 @@ fn run() -> Result<(), IronImageError> {
 
     match cli.command {
         Commands::CurToPng { common, use_transparency } => {
-            cur_to_png(
+            img_to_png(
                 common.input,
                 common.pal_path.as_deref(),
                 common.output,
                 use_transparency,
                 common.greyscale,
+                FileKind::Cur,
             )?;
         },
         Commands::PngToCur { common, hotspot } => {
-            png_to_img_file(
+            png_to_img(
                 common.input,
                 common.pal_path.as_deref(),
                 common.output,
@@ -161,10 +176,11 @@ fn run() -> Result<(), IronImageError> {
                 common.output,
                 use_transparency,
                 common.greyscale,
+                FileKind::Img,
             )?;
         },
         Commands::PngToImg { common } => {
-            png_to_img_file(
+            png_to_img(
                 common.input,
                 common.pal_path.as_deref(),
                 common.output,
@@ -186,48 +202,16 @@ fn invalid_input(msg: impl Into<String>) -> IronImageError {
     IronImageError::InvalidInput(msg.into())
 }
 
-fn cur_to_png(
-    input_path:  impl AsRef<Path>,
-    pal_path:    Option<&Path>,
-    output_path: impl AsRef<Path>,
-    use_transparency: bool,
-    greyscale:   bool,
-) -> Result<(), IronImageError> {
-    img_file_to_png(
-        input_path,
-        pal_path,
-        output_path,
-        use_transparency,
-        greyscale,
-        CUR_HEADER_LEN,
-    )
-}
-
 fn img_to_png(
     input_path:  impl AsRef<Path>,
     pal_path:    Option<&Path>,
     output_path: impl AsRef<Path>,
     use_transparency: bool,
     greyscale:   bool,
+    kind:        FileKind,
 ) -> Result<(), IronImageError> {
-    img_file_to_png(
-        input_path,
-        pal_path,
-        output_path,
-        use_transparency,
-        greyscale,
-        IMG_HEADER_LEN,
-    )
-}
 
-fn img_file_to_png(
-    input_path:  impl AsRef<Path>,
-    pal_path:    Option<&Path>,
-    output_path: impl AsRef<Path>,
-    use_transparency: bool,
-    greyscale:   bool,
-    header_len:  u16,
-) -> Result<(), IronImageError> {
+    let header_len = kind.header_len();
 
     let mut file = File::open(input_path)?;
     let file_len = file.seek(SeekFrom::End(0))?;
@@ -239,21 +223,24 @@ fn img_file_to_png(
     let mut buffer = Vec::new();
     file.read_to_end(&mut buffer)?;
 
-    let (width, height) = if header_len == CUR_HEADER_LEN {
-        let hot_x  = u16::from_le_bytes([buffer[0], buffer[1]]);
-        let hot_y  = u16::from_le_bytes([buffer[2], buffer[3]]);
-        let width  = u16::from_le_bytes([buffer[4], buffer[5]]);
-        let height = u16::from_le_bytes([buffer[6], buffer[7]]);
-        info!(
-            "x-hotspot: {}, y-hotspot: {}, width: {}, height: {}",
-            hot_x, hot_y, width, height,
-        );
-        (width, height)
-    } else {
-        let width  = u16::from_le_bytes([buffer[0], buffer[1]]);
-        let height = u16::from_le_bytes([buffer[2], buffer[3]]);
-        info!("width: {}, height: {}", width, height);
-        (width, height)
+    let (width, height) = match kind {
+        FileKind::Cur => {
+            let hot_x  = u16::from_le_bytes([buffer[0], buffer[1]]);
+            let hot_y  = u16::from_le_bytes([buffer[2], buffer[3]]);
+            let width  = u16::from_le_bytes([buffer[4], buffer[5]]);
+            let height = u16::from_le_bytes([buffer[6], buffer[7]]);
+            info!(
+                "x-hotspot: {}, y-hotspot: {}, width: {}, height: {}",
+                hot_x, hot_y, width, height,
+            );
+            (width, height)
+        }
+        FileKind::Img => {
+            let width  = u16::from_le_bytes([buffer[0], buffer[1]]);
+            let height = u16::from_le_bytes([buffer[2], buffer[3]]);
+            info!("width: {}, height: {}", width, height);
+            (width, height)
+        }
     };
 
     let expected_len = header_len as u64 + width as u64 * height as u64;
@@ -278,7 +265,7 @@ fn img_file_to_png(
     Ok(())
 }
 
-fn png_to_img_file(
+fn png_to_img(
     input_path:  impl AsRef<Path>,
     pal_path:    Option<&Path>,
     output_path: impl AsRef<Path>,
@@ -363,34 +350,25 @@ mod tests {
 
         let pal_file = NamedTempFile::new()?;
         let out_file = NamedTempFile::new()?;
-        let result = cur_to_png(
-            cur_file.path(),
-            Some(pal_file.path()),
-            out_file.path(),
-            false,
-            false,
-        );
-        assert!(
-            matches!(result, Err(IronImageError::InvalidInput(_))),
-            "expected InvalidInput, got {result:?}",
-        );
-
-        let result = img_to_png(
-            cur_file.path(),
-            Some(pal_file.path()),
-            out_file.path(),
-            false,
-            false,
-        );
-        assert!(
-            matches!(result, Err(IronImageError::InvalidInput(_))),
-            "expected InvalidInput, got {result:?}",
-        );
+        for kind in [FileKind::Cur, FileKind::Img] {
+            let result = img_to_png(
+                cur_file.path(),
+                Some(pal_file.path()),
+                out_file.path(),
+                false,
+                false,
+                kind,
+            );
+            assert!(
+                matches!(result, Err(IronImageError::InvalidInput(_))),
+                "expected InvalidInput for {kind:?}, got {result:?}",
+            );
+        }
         Ok(())
     }
 
     #[test]
-    fn test_img_file_has_incorrect_size() -> Result<(), Error> {
+    fn test_img_has_incorrect_size() -> Result<(), Error> {
         incorrect_size_test(false)
     }
 
@@ -411,17 +389,16 @@ mod tests {
             "The point of the test is to have an illegally large image",
         );
 
+        let kind = if is_cur { FileKind::Cur } else { FileKind::Img };
         let hotspot = if is_cur { Some((1, 1)) } else { None };
         let data = img_bytes(width, height, hotspot, image_data);
         file.write_all(&data)?;
 
         let pal_file = NamedTempFile::new()?;
         let out_file = NamedTempFile::new()?;
-        let result = if is_cur {
-            cur_to_png(file.path(), Some(pal_file.path()), out_file.path(), true, false)
-        } else {
-            img_to_png(file.path(), Some(pal_file.path()), out_file.path(), true, false)
-        };
+        let result = img_to_png(
+            file.path(), Some(pal_file.path()), out_file.path(), true, false, kind,
+        );
 
         assert!(
             matches!(result, Err(IronImageError::InvalidInput(_))),
@@ -466,17 +443,17 @@ mod tests {
         pal_file.write_all(greyscale_palette().as_flattened())?;
         let png_file = NamedTempFile::with_suffix(".png")?;
 
-        let result = img_file_to_png(
+        let result = img_to_png(
             file.path(),
             Some(pal_file.path()),
             png_file.path(),
             use_transparency,
             false,
-            if is_cur { CUR_HEADER_LEN } else { IMG_HEADER_LEN },
+            if is_cur { FileKind::Cur } else { FileKind::Img },
         );
         assert!(result.is_ok());
 
-        let result = png_to_img_file(
+        let result = png_to_img(
             png_file.path(),
             Some(pal_file.path()),
             file.path(),
