@@ -9,9 +9,14 @@ The games used CUR files for cursors, which are identical to IMG files, with the
 y-hotspot (where the click happens).
 
 The IMG format does not store actual RGB colours. Instead, each pixel is represented by a single byte — a number
-between 0 and 255. This number is a palette index, pointing to a colour in an external .pal (palette) file. The
-file path to a palette file should be provided to IronImage, so that colour conversion can happen correctly. If no
-palette file is given, it will use a greyscale palette as fallback.
+between 0 and 255. This number is a palette index, pointing to a colour in an external .pal (palette) file. Every
+conversion subcommand therefore requires you to choose a palette explicitly:
+
+- `--pal-path <FILE>` — read the palette from a file. If the file is missing or malformed the command fails.
+- `--greyscale` — use the built-in 256-shade greyscale palette.
+- Both together — try `<FILE>` first; if it cannot be read, log a warning and fall back to the greyscale palette.
+
+At least one of the two must be given; passing neither is rejected.
 
 This tool can convert IMG files to PNG files and back. When converting from PNG to CUR, the x and y hotspots
 must be given as parameters.
@@ -56,6 +61,14 @@ ironimage png-to-cur \
   --hotspot 7 5
 ```
 
+### Use the built-in greyscale palette
+```bash
+ironimage img-to-png \
+  299.img \
+  299.png \
+  --greyscale
+```
+
 
 ### Compiling
 
@@ -88,7 +101,8 @@ cargo test
 |----------------------|-----------------------------------------|------------------------------------------------------------------------------------------|
 | `<INPUT>`            | all conversion subcommands              | Path to the file to convert from                                                         |
 | `<OUTPUT>`           | all conversion subcommands              | Path to the output file                                                                  |
-| `-p`, `--pal-path`   | all conversion subcommands              | Path to the palette file. Defaults to a greyscale palette if omitted                     |
+| `-p`, `--pal-path`   | all conversion subcommands              | Path to the palette file. Required unless `--greyscale` is given                         |
+| `--greyscale`        | all conversion subcommands              | Use the built-in 256-shade greyscale palette. Combined with `--pal-path`, acts as a fallback if the palette file cannot be read |
 | `--hotspot <X> <Y>`  | `png-to-cur` (required)                 | Click hotspot coordinates: x then y                                                      |
 | `--use-transparency` | `cur-to-png`, `img-to-png`              | Creates a .png with a transparent background instead of using the colour in palette index 0 |
 
